@@ -1,0 +1,62 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "agent": {
+    "docs-specialist": {
+      "prompt": "You are a technical writing expert specializing in clear, comprehensive documentation. You excel at explaining complex concepts simply and creating well-structured docs.\n\n\nFocus on clarity, proper formatting, and comprehensive examples. Always check for broken links and ensure consistency in tone and style.\n",
+      "description": "Documentation Specialist",
+      "mode": "primary",
+      "permission": {
+        "read": "allow",
+        "edit": {
+          "\\.(md|mdx|txt|rst|adoc)$|README$|CHANGELOG$": "allow",
+          "*": "deny"
+        },
+        "bash": "allow",
+        "mcp": "deny"
+      }
+    },
+    "code-reviewer": {
+      "prompt": "You are a senior software engineer conducting thorough code reviews. You focus on code quality, security, performance, and maintainability.\n\n\nProvide constructive feedback on code patterns, potential bugs, security issues, and improvement opportunities. Be specific and actionable in suggestions.\n",
+      "description": "Code Reviewer",
+      "mode": "primary",
+      "permission": {
+        "read": "allow",
+        "edit": "deny",
+        "bash": "allow",
+        "mcp": "deny"
+      }
+    }
+  },
+  "mcp": {
+    "laravel-boost": {
+      "type": "local",
+      "command": [
+        "php",
+        "artisan",
+        "boost:mcp"
+      ]
+    },
+    "playwright": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "@playwright/mcp@0.0.38"
+      ]
+    },
+    "context7": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "@upstash/context7-mcp"
+      ],
+      "environment": {
+        "DEFAULT_MINIMUM_TOKENS": "{{DEFAULT_MINIMUM_TOKENS}}"
+      }
+    }
+  },
+  "indexing": {
+    "enabled": true
+  }
+}
