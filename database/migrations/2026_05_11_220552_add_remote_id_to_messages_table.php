@@ -11,12 +11,21 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::table('messages', function (Blueprint $table) {
-            $table->string('remote_id')->nullable()->unique()->after('id');
-            $table->json('metadata')->nullable()->after('sent_at');
-        });
+        if (!Schema::hasColumn('messages', 'remote_id')) {
+            Schema::table('messages', function (Blueprint $table) {
+                $table->string('remote_id')->nullable()->unique()->after('id');
+            });
+        }
+        if (!Schema::hasColumn('messages', 'metadata')) {
+            Schema::table('messages', function (Blueprint $table) {
+                $table->json('metadata')->nullable()->after('sent_at');
+            });
+        }
     }
 
+    /**
+     * Reverse the migrations.
+     */
     public function down(): void
     {
         Schema::table('messages', function (Blueprint $table) {

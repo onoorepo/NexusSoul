@@ -31,3 +31,9 @@ Route::get('/gemini', function () {
 Route::get('/settings', SystemSettings::class)->name('settings');
 Route::get('/tools', App\Livewire\ToolsDashboard::class)->name('tools')->middleware(['web']);
 Route::get('/aihub', App\Livewire\AiPlayground::class)->name('aihub')->middleware(['web']);
+
+// Auth routes
+Route::post('/logout', function () {
+    auth()->logout();
+    return redirect('/');
+})->name('logout');

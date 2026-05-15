@@ -273,11 +273,21 @@ trait HasAiMonitoring
         session()->flash('message', "FALLBACK_CHAIN: Switched to '{$chain}' chain.");
     }
 
-    public function getListeners(): array
+    public function aiMonitoringListeners(): array
     {
         return [
             'refreshAiMonitoring' => 'refreshAiData',
             'refreshTokenBurn' => 'refreshAiData',
         ];
+    }
+
+    public function getKeyColorClass(string $status): string
+    {
+        return match($status) {
+            'active' => 'bg-green-400',
+            'exhausted' => 'bg-amber-400',
+            'none' => 'bg-red-500',
+            default => 'bg-gray-400',
+        };
     }
 }

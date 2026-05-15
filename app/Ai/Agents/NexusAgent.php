@@ -75,8 +75,8 @@ class NexusAgent
          
          $instructions = "\n\nCRITICAL MISSION: " . $prompt . "\nUse your tools to find contacts or send messages if needed.";
          
-         return $this->execute($intelContext . "\n\n" . $basePrompt . $instructions, true, $onStep, $taskId, $history);
-     }
+          return $this->execute($intelContext . "\n\n" . $basePrompt . $instructions, true, $onStep, $taskId, $history)['text'];
+      }
 
      protected function loadPreFlightIntelligence(?Contact $contact, ?int $taskId = null): string
      {
@@ -282,7 +282,8 @@ class NexusAgent
                 }
             }
         }
-     }
+        return $messages;
+    }
 
     /**
      * Calculate confidence score based on Gemini response metadata

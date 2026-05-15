@@ -5,7 +5,9 @@ namespace App\Livewire;
 use Livewire\Component;
 use App\Models\Contact;
 use App\Models\AgentTask;
-use App\Models\ContactRule;
+use App\Models\SecurityApproval;
+use App\Models\ScheduledMessage;
+use App\Models\Conversation;
 use App\Services\ContactHubService;
 use App\Services\WhatsAppService;
 use App\Services\MissionRegistryService;
@@ -13,7 +15,7 @@ use App\Services\VectorService;
 use App\Services\AiHubOrchestratorService;
 use App\Jobs\ExecuteAgentTaskJob;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 
 class OmniModal extends Component
 {
@@ -21,7 +23,6 @@ class OmniModal extends Component
     public $action = null;
     public $data = [];
 
-    // Form Fields
     public $contact_name;
     public $contact_phone;
     public $message_text;
@@ -34,7 +35,6 @@ class OmniModal extends Component
     public $approval_details;
     public $schedule_time;
     public $schedule_delay = 0;
-    // New fields for log-error and ai-consult
     public $error_title;
     public $error_description;
     public $ai_consult_prompt;
@@ -73,8 +73,6 @@ class OmniModal extends Component
         ]);
     }
 
-    // --- ACTIONS ---
-
     public function addContact(ContactHubService $service)
     {
         $this->validate([
@@ -101,9 +99,6 @@ class OmniModal extends Component
         ]);
 
         $contact = Contact::findOrFail($this->selected_contact_id);
-        
-        // Mocking WAHA uplink for now if service doesn't have a direct "send" that matches
-        // Actually WhatsAppService usually has a sendMessage method
         $service->sendMessage($contact->phone_number, $this->message_text);
 
         $this->dispatch('messageSent');
@@ -117,9 +112,8 @@ class OmniModal extends Component
             'ai_rule_content' => 'required|min:10',
         ]);
 
-        // Push to Pinecone as a global AI rule
         $vectorService->upsert(
-            uniqid('ai_rule_'), // Generate a unique ID
+            uniqid('ai_rule_'),
             $vectorService->getEmbedding($this->ai_rule_content),
             [
                 'entity_type' => 'global_ai_rule',
@@ -175,15 +169,17 @@ class OmniModal extends Component
             'approval_details' => 'required|min:10',
         ]);
 
-        // Implementation for Gatekeeper Approval
-        // This might be a record in a 'security_approvals' table or similar
-        Log::info("Gatekeeper Approval Drafted: " . $this->approval_details);
+        SecurityApproval::create([
+            'user_id' => Auth::id(),
+            'details' => $this->approval_details,
+            'status' => 'draft',
+        ]);
 
-        $this->dispatch('notify', message: "APPROVAL_DRAFTED: Security clearance pending.", type: 'warning');
+        $this->dispatch('notify', message: "APPROVAL_DRAFTED: Security clearance pending review.", type: 'warning');
         $this->close();
     }
 
-    public function scheduleMessage(WhatsAppService $service)
+    public function scheduleMessage()
     {
         $this->validate([
             'selected_contact_id' => 'required',
@@ -192,12 +188,23 @@ class OmniModal extends Component
         ]);
 
         $contact = Contact::findOrFail($this->selected_contact_id);
-        
-        // Implementation for WAHA queue
-        // For now, we'll just log it or dispatch a delayed job
-        Log::info("Message Scheduled for {$contact->phone_number} in {$this->schedule_delay} minutes: {$this->message_text}");
 
-        $this->dispatch('notify', message: "QUEUE_SUCCESS: Message scheduled for {$contact->name}.", type: 'success');
+        $conversation = Conversation::where('contact_id', $contact->id)->first();
+
+        if (!$conversation) {
+            $this->dispatch('notify', message: "SCHEDULE_FAILED: No conversation found for this contact.", type: 'error');
+            return;
+        }
+
+        ScheduledMessage::create([
+            'conversation_id' => $conversation->id,
+            'user_id' => Auth::id(),
+            'body' => $this->message_text,
+            'scheduled_at' => now()->addMinutes((int) $this->schedule_delay),
+            'status' => 'pending',
+        ]);
+
+        $this->dispatch('notify', message: "QUEUE_SUCCESS: Message scheduled for {$contact->name} in {$this->schedule_delay} min.", type: 'success');
         $this->close();
     }
 
@@ -208,7 +215,6 @@ class OmniModal extends Component
             'error_description' => 'required|min:10',
         ]);
 
-        // Log to Laravel's log channel
         Log::error("QUICK_LOG_ERROR: [{$this->error_title}] {$this->error_description}");
 
         $this->dispatch('notify', message: "ERROR_LOGGED: Incident reported to system logs.", type: 'warning');
@@ -222,7 +228,6 @@ class OmniModal extends Component
         ]);
 
         try {
-            // Get response from AI Hub (uses fallback chains)
             $orchestrator = app(AiHubOrchestratorService::class);
             $response = $orchestrator->execute($this->ai_consult_prompt);
 
@@ -233,9 +238,6 @@ class OmniModal extends Component
             Log::error("AI_CONSULT_ERROR: {$e->getMessage()}");
             $this->dispatch('notify', message: "AI_CONSULT_FAILED: Unable to reach AI providers.", type: 'error');
         }
-
-        // Note: We don't close immediately so user can see the response
-        // They can close manually or we could add a timeout
     }
 
     public function render()

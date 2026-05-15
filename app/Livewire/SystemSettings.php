@@ -4,6 +4,7 @@ namespace App\Livewire;
 
 use Livewire\Component;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Database\Eloquent\Collection;
 use App\Models\AiProvider;
 use App\Models\AiApiKey;
 use App\Models\AiModel;
@@ -25,7 +26,7 @@ class SystemSettings extends Component
     // API key management
     public array $providers = [];
     public array $selectedProviderKeys = []; // [provider_id => ['slot' => ['key' => '', 'active' => bool, 'label' => '']]]
-    public array $availableProviders = [];
+    public Collection $availableProviders;
 
     // Available models per provider
     public array $providerModels = []; // [provider_id => array of models]

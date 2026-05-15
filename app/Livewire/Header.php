@@ -6,27 +6,34 @@ use App\Livewire\Traits\HasSearch;
 use App\Livewire\Traits\HasAiMonitoring;
 use App\Livewire\Traits\HasOmniActions;
 use App\Livewire\Traits\HasCrisisControl;
+use App\Livewire\Traits\HasHeaderTelemetry;
 use Livewire\Component;
 
 class Header extends Component
 {
-    use HasSearch, HasAiMonitoring, HasOmniActions, HasCrisisControl;
+    use HasSearch, HasAiMonitoring, HasOmniActions, HasCrisisControl, HasHeaderTelemetry;
 
     /**
-     * Livewire event listeners for real-time updates
+     * Livewire event listeners for real-time updates (merged from all traits)
      */
-    protected $listeners = [
-        'refreshAiMonitoring' => 'refreshAiData',
-        'refreshTokenBurn' => 'refreshAiData',
-        'openSearch' => 'openSearch',
-        'closeSearch' => 'closeSearch',
-    ];
+    public function getListeners(): array
+    {
+        return array_merge(
+            $this->aiMonitoringListeners(),
+            $this->headerTelemetryListeners(),
+            [
+                'openSearch' => 'openSearch',
+                'closeSearch' => 'closeSearch',
+            ]
+        );
+    }
 
     public function mount(): void
     {
         $this->mountSearchState();
         $this->mountAiMonitoring();
         $this->mountCrisisControl();
+        $this->mountHeaderTelemetry();
     }
 
     public function openSearch(): void

@@ -75,11 +75,11 @@
 
     <livewire:header />
 
-    <main class="flex-1 w-full max-w-7xl mx-auto p-6" role="main">
+    <main class="flex-1 w-full max-w-7xl mx-auto p-6 pb-20" role="main">
         {{ $slot }}
     </main>
 
-    <livewire:footer-status />
+    <livewire:footer />
     <livewire:omni-modal />
 
     <!-- Toast Notification Container -->

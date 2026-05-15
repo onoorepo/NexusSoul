@@ -428,9 +428,18 @@ trait HasSearch
         session()->put('header-is-blurred', $this->isBlurred);
     }
 
-    public function cycleTheme(): void
+    public function cycleTheme(?string $theme = null): void
     {
         $themes = ['cyberpunk', 'matrix', 'mono'];
+
+        if ($theme !== null) {
+            if (in_array($theme, $themes, true)) {
+                $this->theme = $theme;
+                session()->put('header-theme', $this->theme);
+            }
+            return;
+        }
+
         $currentIndex = array_search($this->theme, $themes, true);
         $nextIndex = ($currentIndex + 1) % count($themes);
         $this->theme = $themes[$nextIndex];
