@@ -6,19 +6,10 @@ use App\Contracts\AiProviderInterface;
 use App\Models\AiResponse;
 use App\Services\AiProviders\CircuitBreaker;
 use App\Services\AiProviders\MultiKeyProviderDecorator;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
-/**
- * AiHubOrchestratorService — central routing and fallback for AI requests.
- *
- * Responsibilities:
- * - Resolve provider/model chain (explicit or named fallback)
- * - Check cache before execution
- * - Execute with circuit breaker protection
- * - Log audit trails
- * - Cache successful responses
- */
 class AiHubOrchestratorService
 {
     protected AiCacheManager $cache;
@@ -34,17 +25,6 @@ class AiHubOrchestratorService
         $this->providerConfigs = config('ai-hub.providers', []);
     }
 
-    /**
-     * Main entry point. Execute AI request with fallback chain.
-     *
-     * @param array $messages Array of ['role' => 'user'|'assistant'|'system', 'content' => string]
-     * @param string|null $providerSlug Explicit provider slug
-     * @param string|null $model Explicit model ID
-     * @param string|null $chainName Named fallback chain from config
-     * @param array $options Additional options (temperature, max_tokens, etc.)
-     * @param string $sessionId Optional session ID for audit; auto-generated if null
-     * @return AiResponse
-     */
     public function execute(
         array $messages,
         ?string $providerSlug = null,
@@ -53,6 +33,20 @@ class AiHubOrchestratorService
         array $options = [],
         ?string $sessionId = null
     ): AiResponse {
+        if ($this->isKillSwitchActive()) {
+            return new AiResponse(
+                content: '',
+                model: $model ?? 'unknown',
+                provider: $providerSlug ?? 'none',
+                tokensIn: 0,
+                tokensOut: 0,
+                latencyMs: 0,
+                error: 'AI Kill-Switch is active. All AI operations are halted.',
+                raw: []
+            );
+        }
+
+        $chainName = $chainName ?? Cache::get('settings.fallback_chain', null);
         $chain = $this->resolveChain($providerSlug, $model, $chainName);
         if (empty($chain)) {
             throw new \InvalidArgumentException('No AI provider chain could be resolved.');
@@ -69,7 +63,6 @@ class AiHubOrchestratorService
             }
 
             foreach ($modelsToTry as $modelId) {
-                // Cache check
                 $cacheKey = $this->cache->makeKey($prompt, $modelId, $providerSlug, $options);
                 $cached = $this->cache->get($cacheKey);
                 if ($cached) {
@@ -78,18 +71,19 @@ class AiHubOrchestratorService
                     return $this->arrayToAiResponse($cached);
                 }
 
-                // Circuit breaker
                 $breakerKey = "{$providerSlug}:{$modelId}";
                 if (!$this->breaker->allow($breakerKey)) {
                     Log::info("CircuitBreaker: skipping {$breakerKey}");
                     continue;
                 }
 
-                // Build provider instance with multi-key handling
                 $provider = $this->buildProvider($providerSlug);
 
-                // Log request
                 $this->audit->logRequest($sessionId, $providerSlug, $modelId, $this->sanitizeRequest($messages, $options));
+
+                if ($this->isThrottleActive()) {
+                    usleep(500000);
+                }
 
                 $start = microtime(true);
                 try {
@@ -98,7 +92,6 @@ class AiHubOrchestratorService
 
                     if ($result->isSuccess()) {
                         $this->breaker->recordSuccess($breakerKey);
-                        // Cache success
                         $cacheData = [
                             'content' => $result->content,
                             'model' => $result->model,
@@ -117,7 +110,6 @@ class AiHubOrchestratorService
                         return $result;
                     }
 
-                    // Failed — record error and move on
                     $this->breaker->recordFailure($breakerKey);
                     $this->audit->logFailure($sessionId, $result->error ?? 'Unknown error', 'provider_error');
                     Log::warning("AiHub: Provider {$providerSlug} model {$modelId} failed: " . ($result->error ?? 'unknown'));
@@ -129,7 +121,6 @@ class AiHubOrchestratorService
             }
         }
 
-        // If we reach here, all providers/models failed
         $lastError = 'All AI providers in chain failed.';
         return new AiResponse(
             content: '',
@@ -143,16 +134,10 @@ class AiHubOrchestratorService
         );
     }
 
-    /**
-     * Execute the same prompt across multiple models for comparison.
-     *
-     * @return array<string, AiResponse> provider_model => response
-     */
     public function executeMultiModel(string $prompt, array $targets, array $options = []): array
     {
         $results = [];
         foreach ($targets as $target) {
-            // target format: 'provider:model'
             [$provider, $model] = explode(':', $target, 2);
             $sessionId = $this->generateSessionId();
             $messages = [['role' => 'user', 'content' => $prompt]];
@@ -161,22 +146,27 @@ class AiHubOrchestratorService
         return $results;
     }
 
-    // ========== Helpers ==========
+    public function isKillSwitchActive(): bool
+    {
+        return (bool) Cache::get('settings.ai_kill_switch', false);
+    }
+
+    public function isThrottleActive(): bool
+    {
+        return (bool) Cache::get('settings.emergency_throttle', false);
+    }
 
     protected function resolveChain(?string $provider, ?string $model, ?string $chainName): array
     {
-        // If explicit provider + model, single-step chain
         if ($provider && $model) {
             return [['provider' => $provider, 'models' => [$model]]];
         }
 
-        // If provider only, try its default models list
         if ($provider && !$model) {
             $defaults = $this->getDefaultModelsForProvider($provider);
             return [['provider' => $provider, 'models' => $defaults]];
         }
 
-        // If chainName provided
         if ($chainName) {
             $chains = config('ai-hub.fallback_chains', []);
             if (isset($chains[$chainName])) {
@@ -184,7 +174,6 @@ class AiHubOrchestratorService
             }
         }
 
-        // Default chain from config
         $defaultProvider = config('ai-hub.default_provider', 'google_gemini');
         $defaultModel = config('ai-hub.default_model', 'gemini-2.5-flash');
         return [['provider' => $defaultProvider, 'models' => [$defaultModel]]];
@@ -196,7 +185,6 @@ class AiHubOrchestratorService
             throw new \InvalidArgumentException("Provider '{$slug}' not configured.");
         }
         $class = $this->providerConfigs[$slug];
-        // Instantiate with empty key to get defaults
         try {
             $ref = new \ReflectionClass($class);
             $instance = $ref->newInstanceWithoutConstructor();
@@ -208,7 +196,6 @@ class AiHubOrchestratorService
                 return $models;
             }
         } catch (\ReflectionException $e) {
-            // fall through to exception
         }
         throw new \App\Exceptions\NoModelsAvailableException($slug);
     }
@@ -220,18 +207,15 @@ class AiHubOrchestratorService
             throw new \InvalidArgumentException("Provider class not found for '{$slug}'");
         }
 
-        // For multi-key providers, load keys from database via decorator
         $multiKeyProviders = config('ai-hub.multi_key_providers', []);
         $isMultiKey = isset($multiKeyProviders[$slug]) || in_array($slug, ['google_gemini', 'openai', 'anthropic', 'groq']);
 
         $provider = null;
 
         if ($isMultiKey) {
-            // Pass provider slug to decorator; it will load keys from DB
             $baseProvider = new $class('');
             $provider = new MultiKeyProviderDecorator($baseProvider, $slug);
         } else {
-            // Single-key providers: load from config
             $keyConfig = config("ai-hub.api_keys.{$slug}", '');
             if (is_array($keyConfig)) {
                 if ($slug === 'cloudflare') {
@@ -283,7 +267,6 @@ class AiHubOrchestratorService
 
     protected function sanitizeRequest(array $messages, array $options): array
     {
-        // Strip any sensitive data if needed
         return [
             'messages' => $messages,
             'options' => $options,
@@ -295,7 +278,6 @@ class AiHubOrchestratorService
         return Str::uuid()->toString();
     }
 
-    // ====== Global settings ======
     public function setGlobalDefault(string $provider, string $model): void
     {
         config(['ai-hub.default_provider' => $provider, 'ai-hub.default_model' => $model]);
@@ -309,11 +291,12 @@ class AiHubOrchestratorService
         ];
     }
 
-    /**
-     * Get embedding vector for text using configured provider or specified.
-     */
     public function getEmbedding(string $text, ?string $provider = null, ?string $model = null, array $options = []): array
     {
+        if ($this->isKillSwitchActive()) {
+            return [];
+        }
+
         $provider = $provider ?: config('ai-hub.default_provider', 'google_gemini');
         $model = $model ?: $this->getDefaultEmbeddingModelForProvider($provider);
         $providerInstance = $this->buildProvider($provider);
@@ -331,4 +314,3 @@ class AiHubOrchestratorService
         return $map[$slug] ?? '';
     }
 }
-

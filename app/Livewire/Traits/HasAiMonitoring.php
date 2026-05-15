@@ -6,17 +6,18 @@ use App\Models\AiApiKey;
 use App\Models\AiProvider;
 use App\Models\AiAuditLog;
 use App\Services\AiHubOrchestratorService;
+use App\Services\AiProviders\CircuitBreaker;
 use App\Services\AiAuditLogger;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 trait HasAiMonitoring
 {
-    // State properties for Livewire reactivity
     public int $dailyTokenBurn = 0;
     public int $activeKeyCount = 0;
     public string $activeKeyStatus = 'unknown';
     public string $currentModel = 'gemini-2.5-flash';
+    public string $currentProvider = 'google_gemini';
     public array $availableModels = [];
     public string $currentPersona = 'nexus_soul';
     public array $availablePersonas = [];
@@ -24,38 +25,34 @@ trait HasAiMonitoring
     public int $totalKeys = 0;
     public int $cooldownKeys = 0;
     public int $activeProviders = 0;
+    public int $activeKeySlot = 0;
+    public array $circuitBreakerStates = [];
+    public string $currentFallbackChain = 'fast';
+    public array $availableFallbackChains = [];
 
-    /**
-     * Initialize AI monitoring state — call from component mount()
-     */
     public function mountAiMonitoring(): void
     {
         $this->refreshAiData();
         $this->loadAvailableModels();
         $this->loadAvailablePersonas();
+        $this->loadCircuitBreakerStates();
+        $this->loadFallbackChains();
     }
 
-    /**
-     * Refresh all AI monitoring data from DB/cache
-     */
     public function refreshAiData(): void
     {
         $this->dailyTokenBurn = $this->getDailyTokenBurn();
         $this->activeKeyCount = $this->getActiveKeyCount();
         $this->activeKeyStatus = $this->getActiveKeyStatus();
         $this->currentModel = $this->getCurrentModel();
+        $this->currentProvider = $this->getCurrentProvider();
         $this->currentPersona = $this->getCurrentPersona();
         $this->totalKeys = $this->getTotalKeys();
         $this->cooldownKeys = $this->getCooldownKeys();
         $this->activeProviders = $this->getActiveProviders();
+        $this->activeKeySlot = $this->getActiveKeySlot();
     }
 
-    // ========== TOKEN BURN RATE ==========
-
-    /**
-     * Get today's token burn rate from ai_audit_logs
-     * Returns sum of tokens_in + tokens_out for current day
-     */
     public function getDailyTokenBurn(): int
     {
         if (!AiAuditLog::tableExists()) {
@@ -66,11 +63,6 @@ trait HasAiMonitoring
             ->sum(DB::raw('COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)'));
     }
 
-    // ========== ACTIVE KEY STATUS ==========
-
-    /**
-     * Get count of active keys (not in cooldown)
-     */
     public function getActiveKeyCount(): int
     {
         if (!AiApiKey::tableExists()) {
@@ -85,9 +77,6 @@ trait HasAiMonitoring
             ->count();
     }
 
-    /**
-     * Get total keys count
-     */
     public function getTotalKeys(): int
     {
         if (!AiApiKey::tableExists()) {
@@ -97,9 +86,6 @@ trait HasAiMonitoring
         return AiApiKey::count();
     }
 
-    /**
-     * Get keys in cooldown count
-     */
     public function getCooldownKeys(): int
     {
         if (!AiApiKey::tableExists()) {
@@ -112,9 +98,6 @@ trait HasAiMonitoring
             ->count();
     }
 
-    /**
-     * Get active providers count
-     */
     public function getActiveProviders(): int
     {
         if (!AiProvider::tableExists()) {
@@ -124,9 +107,6 @@ trait HasAiMonitoring
         return AiProvider::where('is_active', true)->count();
     }
 
-    /**
-     * Get active key status: active, exhausted, none, unavailable
-     */
     public function getActiveKeyStatus(): string
     {
         if (!AiApiKey::tableExists()) {
@@ -134,12 +114,11 @@ trait HasAiMonitoring
         }
 
         $activeKeyCount = $this->getActiveKeyCount();
-        
+
         if ($activeKeyCount > 0) {
             return 'active';
         }
 
-        // Check if any keys exist but all are in cooldown
         $totalActive = AiApiKey::where('is_active', true)->count();
         if ($totalActive > 0) {
             return 'exhausted';
@@ -148,19 +127,16 @@ trait HasAiMonitoring
         return 'none';
     }
 
-    // ========== MODEL MANAGEMENT ==========
-
-    /**
-     * Get current model from cache
-     */
     public function getCurrentModel(): string
     {
-        return Cache::get('settings.ai_model', config('services.ai.model', 'gemini-2.5-flash'));
+        return Cache::get('settings.ai_model', config('ai-hub.default_model', 'gemini-2.5-flash'));
     }
 
-    /**
-     * Load available models from ai_models table
-     */
+    public function getCurrentProvider(): string
+    {
+        return Cache::get('settings.ai_provider', config('ai-hub.default_provider', 'google_gemini'));
+    }
+
     public function loadAvailableModels(): void
     {
         try {
@@ -171,9 +147,11 @@ trait HasAiMonitoring
                 ->flatten()
                 ->map(function ($model) {
                     return [
-                        'id' => $model->id,
-                        'name' => $model->name,
+                        'id' => $model->model_id,
+                        'name' => $model->display_name,
+                        'displayName' => $model->display_name,
                         'provider' => $model->provider->name ?? 'unknown',
+                        'provider_slug' => $model->provider->slug ?? 'unknown',
                         'provider_id' => $model->provider_id,
                     ];
                 })
@@ -183,29 +161,18 @@ trait HasAiMonitoring
         }
     }
 
-    /**
-     * Switch to a different model (updates cache)
-     */
     public function switchModel(string $model): void
     {
         Cache::forever('settings.ai_model', $model);
         $this->currentModel = $model;
-        $this->loadAvailableModels(); // Refresh to validate
+        $this->loadAvailableModels();
     }
 
-    // ========== PERSONA MANAGEMENT ==========
-
-    /**
-     * Get current persona from cache
-     */
     public function getCurrentPersona(): string
     {
         return Cache::get('settings.ai_persona', 'nexus_soul');
     }
 
-    /**
-     * Load available personas from config
-     */
     public function loadAvailablePersonas(): void
     {
         $this->availablePersonas = config('services.ai.personas', [
@@ -216,9 +183,6 @@ trait HasAiMonitoring
         ]);
     }
 
-    /**
-     * Switch to a different persona (updates cache)
-     */
     public function switchPersona(string $personaKey): void
     {
         if (!array_key_exists($personaKey, $this->availablePersonas)) {
@@ -228,43 +192,87 @@ trait HasAiMonitoring
         $this->currentPersona = $personaKey;
     }
 
-    // ========== FORCE KEY ROTATION ==========
-
-    /**
-     * Force rotation of API keys.
-     * Triggers a refresh of the key pool.
-     */
     public function forceKeyRotation(): void
     {
         $this->isRotating = true;
 
         try {
-            // Clear the key cache to force reload
             $orchestrator = app(AiHubOrchestratorService::class);
-            
-            // Refresh data after rotation
-            $this->refreshAiData();
+            $breaker = app(CircuitBreaker::class);
 
-            session()->flash('message', 'KEY_REFRESH: API key pool refreshed successfully.');
+            $allStates = $breaker->getAllStates();
+            foreach (array_keys($allStates) as $key) {
+                $breaker->reset($key);
+            }
+
+            Cache::forget('settings.ai_model');
+            Cache::forget('settings.ai_provider');
+
+            $this->refreshAiData();
+            $this->loadCircuitBreakerStates();
+
+            session()->flash('message', 'KEY_ROTATION: All circuit breakers reset and key pool refreshed.');
         } catch (\Exception $e) {
-            session()->flash('error', 'KEY_REFRESH_FAILED: ' . $e->getMessage());
+            session()->flash('error', 'KEY_ROTATION_FAILED: ' . $e->getMessage());
         } finally {
             $this->isRotating = false;
         }
     }
 
-    /**
-     * Real-time listener: Refresh data when key rotation event received
-     * Called from JavaScript Echo listener
-     */
     public function refreshOnKeyRotation(): void
     {
         $this->refreshAiData();
     }
 
-    /**
-     * Get Livewire listeners for real-time updates
-     */
+    public function getActiveKeySlot(): int
+    {
+        if (!AiApiKey::tableExists()) {
+            return 0;
+        }
+
+        $activeKey = AiApiKey::where('is_active', true)
+            ->where(function ($query) {
+                $query->whereNull('cooldown_until')
+                    ->orWhere('cooldown_until', '<=', now());
+            })
+            ->orderBy('slot')
+            ->first();
+
+        return $activeKey ? (int) $activeKey->slot : 0;
+    }
+
+    public function loadCircuitBreakerStates(): void
+    {
+        try {
+            $breaker = app(CircuitBreaker::class);
+            $this->circuitBreakerStates = $breaker->getAllStates();
+        } catch (\Exception $e) {
+            $this->circuitBreakerStates = [];
+        }
+    }
+
+    public function loadFallbackChains(): void
+    {
+        $this->availableFallbackChains = array_keys(config('ai-hub.fallback_chains', [
+            'fast' => 'Fast',
+            'quality' => 'Quality',
+            'arabic' => 'Arabic',
+            'budget' => 'Budget',
+        ]));
+        $this->currentFallbackChain = Cache::get('settings.fallback_chain', 'fast');
+    }
+
+    public function switchFallbackChain(string $chain): void
+    {
+        $validChains = array_keys(config('ai-hub.fallback_chains', []));
+        if (!in_array($chain, $validChains)) {
+            throw new \InvalidArgumentException("Invalid fallback chain: {$chain}");
+        }
+        Cache::forever('settings.fallback_chain', $chain);
+        $this->currentFallbackChain = $chain;
+        session()->flash('message', "FALLBACK_CHAIN: Switched to '{$chain}' chain.");
+    }
+
     public function getListeners(): array
     {
         return [

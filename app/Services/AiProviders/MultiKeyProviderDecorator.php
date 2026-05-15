@@ -328,17 +328,28 @@ class MultiKeyProviderDecorator implements AiProviderInterface
             if (method_exists($this->wrapped, 'setApiKey')) {
                 $this->wrapped->setApiKey($key);
             }
-            $result = $this->wrapped->getEmbedding($model, $text);
-            if (!empty($result)) {
-                $this->recordUsage($index, 0, 0);
-                return $result;
+
+            try {
+                $result = $this->wrapped->getEmbedding($model, $text);
+                if (!empty($result)) {
+                    $this->recordUsage($index, 0, 0);
+                    return $result;
+                }
+                // Empty result likely indicates failure, mark key as problematic
+                $this->markKeyFailure($index, AiError::fromArray([
+                    'message' => 'Empty embedding result',
+                    'http_code' => 0,
+                    'provider' => $this->wrapped->getName(),
+                ]));
+            } catch (\Exception $e) {
+                // Exception from the underlying provider (network error, etc.)
+                $this->markKeyFailure($index, AiError::fromArray([
+                    'message' => $e->getMessage(),
+                    'http_code' => 0,
+                    'provider' => $this->wrapped->getName(),
+                ]));
             }
-            // Empty result likely indicates failure, mark key as problematic
-            $this->markKeyFailure($index, AiError::fromArray([
-                'message' => 'Empty embedding result',
-                'http_code' => 0,
-                'provider' => $this->wrapped->getName(),
-            ]));
+
             sleep(pow(2, $attempts - 1));
         }
         return [];

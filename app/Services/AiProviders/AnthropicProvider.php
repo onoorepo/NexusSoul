@@ -75,29 +75,43 @@ class AnthropicProvider extends BaseAiProvider
     }
 
     protected function parseResponse(array $response, string $model): AiResponse
-    {
-        $content = $response['content'][0]['text'] ?? '';
-        $usage = $response['usage'] ?? [];
-        $tokensIn = $usage['input_tokens'] ?? 0;
-        $tokensOut = $usage['output_tokens'] ?? 0;
+     {
+         $content = '';
+         $toolCalls = [];
 
-        $pricing = $this->getPricing($model);
-        $costMicro = ($tokensIn / 1_000_000) * $pricing['input'] * 1_000_000 + ($tokensOut / 1_000_000) * $pricing['output'] * 1_000_000;
+         foreach ($response['content'] ?? [] as $contentBlock) {
+             if ($contentBlock['type'] === 'text') {
+                 $content .= $contentBlock['text'];
+             } elseif ($contentBlock['type'] === 'tool_use') {
+                 $toolCalls[] = [
+                     'name' => $contentBlock['name'] ?? '',
+                     'arguments' => json_decode($contentBlock['input'] ?? '{}', true) ?? [],
+                 ];
+             }
+         }
 
-        return new AiResponse(
-            content: $content,
-            model: $model,
-            provider: $this->getName(),
-            tokensIn: $tokensIn,
-            tokensOut: $tokensOut,
-            latencyMs: 0,
-            error: null,
-            costMicroCents: $costMicro,
-            raw: $response,
-            finishReason: $response['stop_reason'] ?? null,
-            safetyRatings: []
-        );
-    }
+         $usage = $response['usage'] ?? [];
+         $tokensIn = $usage['input_tokens'] ?? 0;
+         $tokensOut = $usage['output_tokens'] ?? 0;
+
+         $pricing = $this->getPricing($model);
+         $costMicro = ($tokensIn / 1_000_000) * $pricing['input'] * 1_000_000 + ($tokensOut / 1_000_000) * $pricing['output'] * 1_000_000;
+
+         return new AiResponse(
+             content: $content,
+             model: $model,
+             provider: $this->getName(),
+             tokensIn: $tokensIn,
+             tokensOut: $tokensOut,
+             latencyMs: 0,
+             error: null,
+             costMicroCents: $costMicro,
+             raw: $response,
+             finishReason: $response['stop_reason'] ?? null,
+             safetyRatings: [],
+             toolCalls: $toolCalls
+         );
+     }
 
     protected function parseEmbeddingResponse(array $response): array
     {

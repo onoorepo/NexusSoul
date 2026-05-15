@@ -1,6 +1,6 @@
 <header
     x-data="{ open: false }"
-    {{ $classes ?? headerClasses() }}
+    {{ $classes ?? $this->headerClasses() }}
 >
     <div :class="isCompact ? 'px-4 h-12' : 'px-4 md:px-6 h-16'" class="flex items-center justify-between">
         <!-- Brand -->

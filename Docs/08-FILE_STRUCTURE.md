@@ -123,7 +123,7 @@ A comprehensive guide to the project's directory structure and core logic locati
 
 ### 🎯 `app/Console/Commands/`
 - **`AiHubSyncModels.php`**: Syncs model lists from all 15 providers to `ai_models` table (scheduled daily at 03:00).
-- **`MigrateGeminiKeys.php`**: One-time migration of legacy `gemini_api_keys` → `ai_api_keys` with encryption (completed).
+- ~~`MigrateGeminiKeys.php`~~: One-time migration of legacy `gemini_api_keys` → `ai_api_keys` with encryption (**completed; file removed**).
 - **`ProcessScheduledMessages.php`**: Processes queued scheduled messages.
 - **`StartAutoSync.php`**: Starts automatic synchronization jobs.
 - **`WhatsAppSyncCommand.php`**: Syncs WhatsApp messages.

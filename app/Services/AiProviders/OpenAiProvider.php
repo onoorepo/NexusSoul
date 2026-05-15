@@ -66,32 +66,44 @@ class OpenAiProvider extends BaseAiProvider
     }
 
     protected function parseResponse(array $response, string $model): AiResponse
-    {
-        $choice = $response['choices'][0] ?? [];
-        $content = $choice['message']['content'] ?? '';
-        $usage = $response['usage'] ?? [];
-        $tokensIn = $usage['prompt_tokens'] ?? 0;
-        $tokensOut = $usage['completion_tokens'] ?? 0;
+     {
+         $choice = $response['choices'][0] ?? [];
+         $content = $choice['message']['content'] ?? '';
+         $usage = $response['usage'] ?? [];
+         $tokensIn = $usage['prompt_tokens'] ?? 0;
+         $tokensOut = $usage['completion_tokens'] ?? 0;
 
-        // OpenAI pricing: per 1M tokens in cents
-        // Example: gpt-4o ~ $2.50/1M input, $10.00/1M output (adjust per model)
-        $pricing = $this->getPricing($model);
-        $costMicro = ($tokensIn / 1_000_000) * $pricing['input'] * 1_000_000 + ($tokensOut / 1_000_000) * $pricing['output'] * 1_000_000;
+         // Parse tool calls (OpenAI format: tool_calls array in message)
+         $toolCalls = [];
+         foreach ($choice['message']['tool_calls'] ?? [] as $toolCall) {
+             if (($toolCall['type'] ?? '') === 'function') {
+                 $toolCalls[] = [
+                     'name' => $toolCall['function']['name'] ?? '',
+                     'arguments' => json_decode($toolCall['function']['arguments'] ?? '{}', true) ?? [],
+                 ];
+             }
+         }
 
-        return new AiResponse(
-            content: $content,
-            model: $model,
-            provider: $this->getName(),
-            tokensIn: $tokensIn,
-            tokensOut: $tokensOut,
-            latencyMs: 0,
-            error: null,
-            costMicroCents: $costMicro,
-            raw: $response,
-            finishReason: $choice['finish_reason'] ?? null,
-            safetyRatings: []
-        );
-    }
+         // OpenAI pricing: per 1M tokens in cents
+         // Example: gpt-4o ~ $2.50/1M input, $10.00/1M output (adjust per model)
+         $pricing = $this->getPricing($model);
+         $costMicro = ($tokensIn / 1_000_000) * $pricing['input'] * 1_000_000 + ($tokensOut / 1_000_000) * $pricing['output'] * 1_000_000;
+
+         return new AiResponse(
+             content: $content,
+             model: $model,
+             provider: $this->getName(),
+             tokensIn: $tokensIn,
+             tokensOut: $tokensOut,
+             latencyMs: 0,
+             error: null,
+             costMicroCents: $costMicro,
+             raw: $response,
+             finishReason: $choice['finish_reason'] ?? null,
+             safetyRatings: [],
+             toolCalls: $toolCalls
+         );
+     }
 
     protected function parseEmbeddingResponse(array $response): array
     {

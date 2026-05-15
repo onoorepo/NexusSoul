@@ -6,21 +6,15 @@ use Livewire\Component;
 
 trait HasSearch
 {
-    // Search state
     public bool $searchOpen = false;
     public string $searchQuery = '';
     public array $searchResults = [];
     public int $selectedResultIndex = 0;
 
-    // UI toggle state
     public bool $isCompact = false;
     public bool $isBlurred = false;
     public string $theme = 'cyberpunk';
 
-    /**
-     * Resolve trait method name conflicts when a component also defines mount().
-     * Components using this trait should call $this->mountSearchState() from their mount().
-     */
     public function mountSearchState(): void
     {
         $this->isCompact = session()->get('header-is-compact', false);
@@ -32,10 +26,6 @@ trait HasSearch
         $this->selectedResultIndex = 0;
     }
 
-    /**
-     * Livewire event listener for CMD+K / Ctrl+K shortcut.
-     * Registered via Alpine.js window-level keydown and forwarded to Livewire.
-     */
     public function openSearch(): void
     {
         $this->searchOpen = true;
@@ -44,9 +34,6 @@ trait HasSearch
         $this->selectedResultIndex = 0;
     }
 
-    /**
-     * Close the search overlay.
-     */
     public function closeSearch(): void
     {
         $this->searchOpen = false;
@@ -55,10 +42,6 @@ trait HasSearch
         $this->selectedResultIndex = 0;
     }
 
-    /**
-     * React to every keystroke in the search input.
-     * Parses the query, determines type, and populates results.
-     */
     public function updatedSearchQuery(string $value): void
     {
         $this->searchQuery = $value;
@@ -72,52 +55,33 @@ trait HasSearch
         $this->searchResults = $this->parseSearchQuery($value);
     }
 
-    /**
-     * Parse the search query and return structured results.
-     * Priority order: @mention, #task, /command, mem:, general search.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string}>
-     */
     protected function parseSearchQuery(string $query): array
     {
         $query = trim($query);
 
-        // 1. @username — Jump to Chat
         if (preg_match('/^@(.+)$/i', $query, $matches)) {
             return $this->searchContactsForChat($matches[1]);
         }
 
-        // 2. #task-id or task:id — Jump to Task
         if (preg_match('/^(?:#|task:)(.+)$/i', $query, $matches)) {
             return $this->searchTaskById($matches[1]);
         }
 
-        // 3. /command — Quick Command Execution
         if (preg_match('/^\/(\w+)/', $query, $matches)) {
             return $this->searchCommands($matches[1]);
         }
 
-        // 4. mem: or memory: — Memory Vector Search
         if (preg_match('/^(?:mem:|memory:)\s*(.+)$/i', $query, $matches)) {
             return $this->searchMemoryVectors($matches[1]);
         }
 
-        // 5. General semantic / global search
         return $this->handleSearch($query);
     }
 
-    /**
-     * Handle general semantic search across all indexed content.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string}>
-     */
     public function handleSearch(string $query): array
     {
-        // Build a global search result set — extendable by other Livewire components
-        // that hook into this via events or by overriding.
         $results = [];
 
-        // Search contacts by name or phone
         $contactModel = app(\App\Models\Contact::class);
         $contacts = $contactModel
             ->where('name', 'like', "%{$query}%")
@@ -136,7 +100,6 @@ trait HasSearch
             ];
         }
 
-        // Search tasks by title
         $taskModel = app(\App\Models\AgentTask::class);
         $tasks = $taskModel
             ->where('title', 'like', "%{$query}%")
@@ -154,7 +117,6 @@ trait HasSearch
             ];
         }
 
-        // Search conversations by contact name (cross-reference)
         $conversations = app(\App\Models\Conversation::class)
             ->whereHas('contact', function ($q) use ($query) {
                 $q->where('name', 'like', "%{$query}%");
@@ -173,19 +135,59 @@ trait HasSearch
             ];
         }
 
+        try {
+            $aiModels = app(\App\Models\AiModel::class)
+                ->where('is_active', true)
+                ->where(function ($q) use ($query) {
+                    $q->where('display_name', 'like', "%{$query}%")
+                        ->orWhere('model_id', 'like', "%{$query}%");
+                })
+                ->with('provider')
+                ->take(3)
+                ->get();
+
+            foreach ($aiModels as $aiModel) {
+                $results[] = [
+                    'type' => 'ai-model',
+                    'label' => "Model: {$aiModel->display_name}",
+                    'route' => route('settings'),
+                    'description' => "Provider: " . ($aiModel->provider->name ?? 'Unknown') . " | " . ($aiModel->modality ?? 'text'),
+                    'icon' => 'text-pink-400',
+                ];
+            }
+        } catch (\Exception $e) {
+        }
+
+        try {
+            $aiProviders = app(\App\Models\AiProvider::class)
+                ->where('is_active', true)
+                ->where(function ($q) use ($query) {
+                    $q->where('name', 'like', "%{$query}%")
+                        ->orWhere('slug', 'like', "%{$query}%");
+                })
+                ->withCount('models')
+                ->take(3)
+                ->get();
+
+            foreach ($aiProviders as $aiProvider) {
+                $results[] = [
+                    'type' => 'ai-provider',
+                    'label' => "Provider: {$aiProvider->name}",
+                    'route' => route('settings'),
+                    'description' => "Slug: {$aiProvider->slug} | Models: " . ($aiProvider->models_count ?? 0),
+                    'icon' => 'text-cyan-400',
+                ];
+            }
+        } catch (\Exception $e) {
+        }
+
         return $results;
     }
 
-    /**
-     * Search contacts for the @mention / jump-to-chat feature.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string}>
-     */
     protected function searchContactsForChat(string $identifier): array
     {
         $results = [];
 
-        // Match by phone number or name
         $contacts = app(\App\Models\Contact::class)
             ->where('phone_number', 'like', "%{$identifier}%")
             ->orWhere('name', 'like', "%{$identifier}%")
@@ -193,7 +195,6 @@ trait HasSearch
             ->get();
 
         foreach ($contacts as $contact) {
-            // Find conversation if exists
             $conv = app(\App\Models\Conversation::class)
                 ->where('contact_id', $contact->id)
                 ->first();
@@ -210,25 +211,15 @@ trait HasSearch
         return $results;
     }
 
-    /**
-     * Route to a specific chat conversation by ID.
-     */
     public function routeToChat(int|string $identifier): void
     {
-        // If a conversation ID is given directly, use it; otherwise search.
         $this->redirect(route('chat.cockpit', $identifier));
     }
 
-    /**
-     * Search for a task by ID for the #task / jump-to-task feature.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string}>
-     */
     protected function searchTaskById(string $taskId): array
     {
         $results = [];
 
-        // Clean up the input — allow plain numbers or "task:" prefix
         $taskId = (int) preg_replace('/[^0-9]/', '', $taskId);
 
         if ($taskId > 0) {
@@ -256,19 +247,11 @@ trait HasSearch
         return $results;
     }
 
-    /**
-     * Route to a specific task by ID.
-     */
     public function routeToTask(int $taskId): void
     {
         $this->redirect(route('tasks') . "?search={$taskId}");
     }
 
-    /**
-     * Search available quick commands based on prefix.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string, command?: string}>
-     */
     protected function searchCommands(string $prefix): array
     {
         $commands = [
@@ -326,26 +309,21 @@ trait HasSearch
         return $filtered;
     }
 
-    /**
-     * Execute a quick command by name.
-     */
     public function executeQuickCommand(string $command): void
     {
         $command = strtolower(trim($command));
 
         switch ($command) {
             case '/pause':
-                // Dispatch event to pause all active tasks
                 $this->dispatch('pause-all-tasks');
                 $this->closeSearch();
-                session()->flash('message', '⏸️ All active missions paused.');
+                session()->flash('message', 'All active missions paused.');
                 break;
 
             case '/rotate':
-                // Dispatch event to rotate personas
                 $this->dispatch('rotate-personas');
                 $this->closeSearch();
-                session()->flash('message', '🔄 Agent personas rotated.');
+                session()->flash('message', 'Agent personas rotated.');
                 break;
 
             case '/status':
@@ -356,11 +334,10 @@ trait HasSearch
             case '/clear':
                 $this->closeSearch();
                 $this->dispatch('reset-filters');
-                session()->flash('message', '✨ View reset.');
+                session()->flash('message', 'View reset.');
                 break;
 
             case '/help':
-                // Stay in search; results already show all commands
                 break;
 
             default:
@@ -369,11 +346,6 @@ trait HasSearch
         }
     }
 
-    /**
-     * Search memory vectors via Pinecone / VectorService.
-     *
-     * @return array<int, array{type: string, label: string, route: string, description?: string, icon?: string}>
-     */
     protected function searchMemoryVectors(string $query): array
     {
         $results = [];
@@ -408,9 +380,6 @@ trait HasSearch
         return $results;
     }
 
-    /**
-     * Navigate to the selected search result.
-     */
     public function navigateToResult(int $index): void
     {
         if (!isset($this->searchResults[$index])) {
@@ -419,13 +388,11 @@ trait HasSearch
 
         $result = $this->searchResults[$index];
 
-        // Handle quick commands
         if ($result['type'] === 'quick-command' && isset($result['command'])) {
             $this->executeQuickCommand($result['command']);
             return;
         }
 
-        // Navigate via route
         if (isset($result['route'])) {
             $this->redirect($result['route']);
         }
@@ -433,9 +400,6 @@ trait HasSearch
         $this->closeSearch();
     }
 
-    /**
-     * Select the next / previous search result with arrow keys.
-     */
     public function selectPreviousResult(): void
     {
         if (empty($this->searchResults)) {
@@ -452,31 +416,18 @@ trait HasSearch
         $this->selectedResultIndex = ($this->selectedResultIndex + 1) % count($this->searchResults);
     }
 
-    // ──────────────────────────────────────────────
-    //  UI Toggle Methods
-    // ──────────────────────────────────────────────
-
-    /**
-     * Toggle compact header view.
-     */
     public function toggleCompact(): void
     {
         $this->isCompact = !$this->isCompact;
         session()->put('header-is-compact', $this->isCompact);
     }
 
-    /**
-     * Toggle privacy / blur mode.
-     */
     public function toggleBlur(): void
     {
         $this->isBlurred = !$this->isBlurred;
         session()->put('header-is-blurred', $this->isBlurred);
     }
 
-    /**
-     * Cycle through available themes.
-     */
     public function cycleTheme(): void
     {
         $themes = ['cyberpunk', 'matrix', 'mono'];
@@ -486,31 +437,24 @@ trait HasSearch
         session()->put('header-theme', $this->theme);
     }
 
-    /**
-     * Helper: get the CSS class string for the header based on current toggle state.
-     */
     public function headerClasses(): string
     {
         $classes = ['sticky', 'top-0', 'z-50', 'border-b', 'transition-all', 'duration-300'];
 
-        // Height
         $classes[] = $this->isCompact ? 'h-12' : 'h-16';
 
-        // Background (always dark base, theme variations)
         $classes[] = match ($this->theme) {
             'matrix' => 'bg-[#0d1f12]/90',
             'mono'   => 'bg-[#1a1a1a]/90',
             default  => 'bg-[#0b0e14]/90',
         };
 
-        // Blur
         if ($this->isBlurred) {
             $classes[] = 'backdrop-blur-xl';
         } else {
             $classes[] = 'backdrop-blur-md';
         }
 
-        // Border color
         $borderColor = match ($this->theme) {
             'matrix' => 'border-green-900/50',
             'mono'   => 'border-gray-700',
@@ -521,9 +465,6 @@ trait HasSearch
         return implode(' ', $classes);
     }
 
-    /**
-     * Helper: get the accent color classes for the current theme.
-     */
     public function accentClasses(): string
     {
         return match ($this->theme) {
@@ -533,9 +474,6 @@ trait HasSearch
         };
     }
 
-    /**
-     * Helper: shadow / glow for the current theme.
-     */
     public function glowClasses(): string
     {
         return match ($this->theme) {

@@ -33,10 +33,8 @@ class AppServiceProvider extends ServiceProvider
             \App\Listeners\ClearContactCache::class
         );
         
-\Illuminate\Support\Facades\Event::listen(
-             \App\Events\GeminiKeyRotated::class,
-             \App\Listeners\UpdateTaskOnKeyRotation::class
-         );
+// Legacy GeminiKeyRotated event removed — key rotation is now handled
+        // by MultiKeyProviderDecorator + AiHubOrchestratorService internally.
 
          // Register Message observer for automatic last_message_at updates
          Message::observe(MessageObserver::class);

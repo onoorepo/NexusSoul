@@ -87,7 +87,7 @@ Wraps any `AiProviderInterface` implementation to add automatic key rotation on 
 
 **Health Status:** Returns `'healthy'` if at least one key is available (not disabled and not in cooldown), else `'unhealthy'`.
 
-**Critical Note:** The decorator's `getEmbedding()` method does **not** use the rotation loop correctly — it calls `$this->wrapped->getEmbedding()` directly without wrapping in a try-catch that would trigger rotation on failure. The error handling is minimal (only checks for empty result).
+**Updated:** The `getEmbedding()` method now wraps the provider call in a try-catch block. On exception, it triggers `markKeyFailure()` with the error details, ensuring embedding requests benefit from the same key rotation logic as `generateContent()`. Empty results also trigger failure marking for retry on next key.
 
 ---
 
@@ -206,9 +206,10 @@ Wraps any `AiProviderInterface` implementation to add automatic key rotation on 
 
 **Streaming Support:** ❌ **Not implemented in any provider.** All providers set `'stream' => false` in payload (Cloudflare, Ollama) or omit streaming parameters entirely. The `BaseAiProvider::generateContent()` uses synchronous `Http::post()`.
 
-**Function Calling Support:** ✅ **8 providers support it:**
-- OpenAI-compatible providers: `openai`, `anthropic`, `groq`, `mistral`, `openrouter`, `vercel`, `nvidia_nim`, `together_ai`, `siliconflow`, `zhipu_ai`
+**Function Calling Support:** ✅ **11 providers support it:**
+- OpenAI-compatible providers: `openai`, `groq`, `mistral`, `openrouter`, `vercel`, `nvidia_nim`, `together_ai`, `siliconflow`, `zhipu_ai` (via `tool_calls` array in response)
 - **Gemini:** Uses native `toolConfig` format (see [`GoogleGeminiProvider.php:94-100`](app/Services/AiProviders/GoogleGeminiProvider.php:94))
+- **Anthropic:** Uses `tool_use` content blocks in response (see [`AnthropicProvider.php:77-100`](app/Services/AiProviders/AnthropicProvider.php:77))
 - **Not supported:** `cohere`, `huggingface`, `cloudflare`, `ollama` (these use simple text generation endpoints)
 
 ---
@@ -339,15 +340,16 @@ ai_providers (1) ←─── (N) ai_models
 
 **File:** [`app/Services/AiProviders/MultiKeyProviderDecorator.php`](app/Services/AiProviders/MultiKeyProviderDecorator.php:1)
 
-**State Initialization:**
+**State Initialization (DB-Backed):**
 ```php
 protected function initializeKeyStates(): void
 {
-    foreach ($this->keys as $index => $key) {
+    $this->keyStates = [];
+    foreach ($this->keyModels as $index => $model) {
         $this->keyStates[$index] = [
-            'key' => $key,
-            'cooldownUntil' => null,
-            'disabled' => false,
+            'model' => $model,
+            'cooldownUntil' => $model->cooldown_until ? $model->cooldown_until->timestamp() : null,
+            'disabled' => !$model->is_active,
         ];
     }
 }
@@ -368,7 +370,7 @@ protected function initializeKeyStates(): void
    - **429/403** → `cooldownUntil = time() + 3600`
    - **Other** → `cooldownUntil = time() + 30`
 
-**Critical Gap:** Cooldown state is **not persisted** to database. If the application restarts or the decorator is re-instantiated, all keys reset to available. This defeats the purpose of rate-limit protection across requests.
+**Resolved:** Cooldown state **is now persisted** to the `ai_api_keys.cooldown_until` column by `MultiKeyProviderDecorator::persistState()`. On every key failure, the cooldown timestamp and `is_active` status are written to the database, ensuring they survive request/process restarts. The `initializeKeyStates()` method loads these persisted states on construction.
 
 **Key Index Resolution:** Uses `findKeyIndex($key)` to locate which key was used, then marks that specific index.
 
@@ -502,7 +504,7 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 | File | Dependency Type |
 |------|----------------|
 | [`app/Services/AiHubOrchestratorService.php`](app/Services/AiHubOrchestratorService.php:1) | Central orchestrator — all AI requests flow through this |
-| [`app/Services/AiRetryService.php`](app/Services/AiRetryService.php:1) | **⚠️ Still uses `GeminiKeyManager`** — legacy retry logic for Gemini only |
+| [`app/Services/AiRetryService.php`](app/Services/AiRetryService.php:1) | ✅ Refactored — uses `AiHubOrchestratorService` with fallback chains |
 | [`app/Services/AiPromptBuilder.php`](app/Services/AiPromptBuilder.php:1) | Uses `VectorService` (which uses `AiHubOrchestratorService` for embeddings) |
 | [`app/Services/VectorService.php`](app/Services/VectorService.php:1) | Calls `$this->orchestrator->getEmbedding()` for Pinecone vector generation |
 | [`app/Services/AiModelSyncService.php`](app/Services/AiModelSyncService.php:1) | Syncs remote provider models to `ai_models` table |
@@ -518,10 +520,10 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 | File | Dependency |
 |------|-----------|
 | [`app/Livewire/AiPlayground.php`](app/Livewire/AiPlayground.php:1) | Direct `AiHubOrchestratorService` injection; calls `execute()` and `executeMultiModel()` |
-| [`app/Livewire/NexusWeb.php`](app/Livewire/NexusWeb.php:1) | **Uses legacy `GeminiKeyManager`** via `NexusAgent` (indirect) |
-| [`app/Livewire/GeminiManager.php`](app/Livewire/GeminiManager.php:1) | **Legacy UI** — manages `GeminiApiKey` model directly |
-| [`app/Livewire/SystemSettings.php`](app/Livewire/SystemSettings.php:1) | Uses `GeminiKeyManager` to fetch available models |
-| [`app/Livewire/Traits/HasAiMonitoring.php`](app/Livewire/Traits/HasAiMonitoring.php:1) | Uses `GeminiKeyManager` for model list and rotation |
+| [`app/Livewire/NexusWeb.php`](app/Livewire/NexusWeb.php:1) | Uses `AiHubOrchestratorService` via `NexusAgent` |
+| ~~`app/Livewire/GeminiManager.php`~~ | **DELETED** — was legacy bridge redirecting to settings |
+| [`app/Livewire/SystemSettings.php`](app/Livewire/SystemSettings.php:1) | Uses `AiProvider`, `AiApiKey`, `AiModel` models directly |
+| [`app/Livewire/Traits/HasAiMonitoring.php`](app/Livewire/Traits/HasAiMonitoring.php:1) | Uses `AiAuditLogger`, `AiApiKey`, `CircuitBreaker` — fully migrated |
 
 #### **Jobs**
 | File | Dependency |
@@ -534,7 +536,7 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 | File | Dependency |
 |------|-----------|
 | [`app/Console/Commands/AiHubSyncModels.php`](app/Console/Commands/AiHubSyncModels.php:1) | Calls `AiModelSyncService::syncAllProviders()` |
-| [`app/Console/Commands/MigrateGeminiKeys.php`](app/Console/Commands/MigrateGeminiKeys.php:1) | Migrates legacy `gemini_api_keys` → `ai_api_keys` |
+| ~~`app/Console/Commands/MigrateGeminiKeys.php`~~ | **DELETED** — migration completed, legacy table dropped |
 
 #### **HTTP Controllers**
 | File | Dependency |
@@ -568,7 +570,7 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 
 **All `getDefaultModels()` Implementations:** ✅ **All 15 providers have fully implemented fallback model lists.** No empty placeholders.
 
-**However, identified gaps:**
+**Remaining gaps:**
 
 | Provider | Issue | Severity |
 |----------|-------|----------|
@@ -577,9 +579,9 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 | `CloudflareAiProvider` | No function calling; simple prompt format only | Low |
 | `OllamaProvider` | No function calling; uses `/api/generate` endpoint | Low |
 | **All providers** | **No streaming support** — `stream` parameter either omitted or hardcoded to `false` | **High** (for real-time UX) |
-| `MultiKeyProviderDecorator` | `getEmbedding()` rotation doesn't properly detect failures (checks empty array only, no error object) | Medium |
-| `MultiKeyProviderDecorator` | Cooldown state **not persisted** — resets on every request | **High** (production issue) |
-| `BaseAiProvider` | `getEmbedding()` returns empty array on failure but no rotation/retry logic (except in decorator) | Medium |
+| ~~`MultiKeyProviderDecorator`~~ | ~~`getEmbedding()` rotation doesn't properly detect failures~~ **FIXED** — now wraps in try-catch with proper error handling | Resolved |
+| ~~`MultiKeyProviderDecorator`~~ | ~~Cooldown state **not persisted**~~ **FIXED** — `persistState()` writes to `ai_api_keys` table on every state change | Resolved |
+| `BaseAiProvider` | `getEmbedding()` returns empty array on failure but no rotation/retry logic (decorator handles this at its level) | Low |
 | `AiCacheManager` | `getHitRate()` returns hardcoded `0.0` — stats not implemented | Low |
 
 ---
@@ -607,23 +609,22 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 
 ### **6.3 Legacy Cleanup Status**
 
-**Legacy Components Still Active:**
+**Legacy Components — ALL DECOMMISSIONED:**
 
-| Component | Status | Action Required |
-|-----------|--------|----------------|
-| `GeminiKeyManager` service | ⚠️ **Active** — used by `AiRetryService`, UI components | Deprecate fully; migrate `AiRetryService` to use `AiHubOrchestratorService` |
-| `GeminiManager` Livewire | ⚠️ **Active** — UI at `/settings?tab=gemini` (assumed) | Redirect to new AI Hub settings page or remove |
-| `gemini_api_keys` table | ⚠️ **Active** — still written by legacy code | Run migration command to empty; add read-through fallback to new `ai_api_keys` |
-| `gemini_operation_logs` table | ⚠️ **Active** — legacy logging | Consider consolidating into `ai_audit_logs` |
-| `AiRetryService` | ⚠️ **Active** — Gemini-specific retry with model fallback | Refactor to use `AiHubOrchestratorService` with fallback chains |
+| Component | Status | Completed |
+|-----------|--------|-----------|
+| `GeminiKeyManager` service | ❌ **DELETED** | Removed from codebase |
+| `GeminiManager` Livewire | ❌ **DELETED** | File removed |
+| `GeminiApiKey` model | ❌ **DELETED** | File removed |
+| `GeminiOperationLog` model | ❌ **DELETED** | File removed (was already absent) |
+| `gemini_api_keys` table | ❌ **DROPPED** | Via migration `2026_05_14_225348_drop_legacy_gemini_tables` |
+| `gemini_operation_logs` table | ❌ **DROPPED** | Via migration `2026_05_14_225348_drop_legacy_gemini_tables` |
+| `AiRetryService` | ✅ **Refactored** | Now uses `AiHubOrchestratorService` with fallback chains |
+| `GeminiKeyRotated` event | ❌ **DELETED** | Replaced by internal orchestrator logging |
+| `UpdateTaskOnKeyRotation` listener | ❌ **DELETED** | No longer needed |
+| `MigrateGeminiKeys` command | ❌ **DELETED** | Migration completed; data moved to `ai_api_keys` |
 
-**Migration Path:** The `nexussoul:migrate-gemini-keys` command exists but **does not remove** the legacy table or code. It's a **one-time data migration**, not a full system migration.
-
-**Recommended Cleanup Steps:**
-1. Add read-through in `GeminiKeyManager::getApiKey()` to check `ai_api_keys` first
-2. Update `AiRetryService` to use orchestrator's fallback chains instead of hardcoded Gemini models
-3. Deprecate `GeminiManager` Livewire component; redirect to AI Hub settings
-4. After 30-day grace period, drop legacy tables (or mark as read-only)
+**Migration completed:** All legacy Gemini data migrated to `ai_api_keys` with encryption. Legacy tables dropped. All references removed from codebase.
 
 ---
 
@@ -654,7 +655,7 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 |-----------------|----------|--------|--------------|
 | **Empty model array crash** | `AiHubOrchestratorService::execute()` line 67-69 | If provider's `getDefaultModelsForProvider()` returns empty, `continue` skips but if **all** providers return empty, returns empty `AiResponse` with `model: 'unknown'` — could cause downstream issues | Configure provider with no models in DB and no `getDefaultModels()` |
 | **Missing API key handling** | `AiHubOrchestratorService::buildProvider()` line 223-241 | If `config('ai-hub.api_keys.{slug}')` is empty string, provider constructed with empty key → `isAvailable()` returns false → request fails | Unset env var for provider |
-| **Embedding rotation incomplete** | `MultiKeyProviderDecorator::getEmbedding()` line 195-218 | Only checks for empty result, not error codes; won't rotate on 401/429 | Use embedding with exhausted key |
+| ~~**Embedding rotation incomplete**~~ | `MultiKeyProviderDecorator::getEmbedding()` | ~~Only checks for empty result~~ **FIXED** — now wraps call in try-catch, catches exceptions and triggers `markKeyFailure()` with proper rotation on all error types | Resolved in May 2026 |
 | **Cache size limit only for Redis** | `AiCacheManager::enforceSizeLimit()` | Non-Redis drivers (file, database) skip enforcement → unbounded cache growth | Use array driver in production |
 | **`AiResponse` toolCalls not typed** | [`AiResponse.php:22-23`](app/Models/AiResponse.php:22) | `@var` annotation says `array<int, array{name: string, arguments: array}>` but actual structure from Gemini includes `arguments` as mixed (string or array) | Inspect `toolCalls` after Gemini response |
 | **`GoogleGeminiProvider` function call parsing** | [`GoogleGeminiProvider.php:63-72`](app/Services/AiProviders/GoogleGeminiProvider.php:63) | `$call['args']` may be string (JSON) or array; code handles both via `json_decode()` — but if string is already array-encoded, may double-decode | Test with complex function call arguments |
@@ -670,14 +671,14 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 | Area | Status | Risk |
 |------|--------|------|
 | **Key Rotation** | ✅ Fully persisted to database | Low |
-| **Circuit Breaker** | ✅ Redis-backed for cross-process coordination | Low |
+| **Circuit Breaker** | ✅ Redis-backed for cross-process coordination (via `CircuitBreaker` class using `Redis::setex/get`) | Low |
 | **Fallback Chains** | ✅ Fully configured with 4 chains | Low |
 | **Caching** | ✅ Redis-optimized, TTL-based | Low (if Redis used) |
 | **Audit Logging** | ✅ Comprehensive with cost tracking | Low |
 | **Error Handling** | ✅ Retry logic in `BaseAiProvider` | Low |
 | **Model Sync** | ✅ Daily scheduled + manual job | Low |
 | **Migration Path** | ✅ Complete — legacy decommissioned | Low |
-| **Testing** | ⚠️ Minimal unit tests | Medium — recommended to expand coverage |
+| **Testing** | ⚠️ Minimal unit tests | Medium — new `AiHubPersistenceTest.php` added; expand coverage further |
 
 ---
 
@@ -693,67 +694,7 @@ public function makeKey(string $prompt, string $model, string $provider, array $
 7. **Tool/function calling** supported on 8+ providers (Gemini native, others OpenAI-compatible)
 8. **Migration command** exists for legacy Gemini keys
 
-### **Critical Gaps (Must Fix Before Production)**
-1. **Add streaming support** — implement Server-Sent Events or chunked responses for real-time UX (currently all sync)
-2. **Expand test coverage** — unit tests for all providers, orchestrator, circuit breaker, rotation logic
-3. **Circuit breaker Redis persistence** — Currently in-memory only; should use Redis for cross-process coordination
 
----
-Now I'll compile the comprehensive technical report based on my analysis:
-
----
-
-# **AiModelHub — Comprehensive Technical "Source of Truth" Report**
-
-**Report Generated:** 2026-05-14  
-**Codebase:** `/var/www/os/ns`  
-**Scope:** Full technical audit of the AiModelHub module (AI provider abstraction layer)
-
----
-
-## **1. Architectural Blueprint (Design Patterns)**
-
-### **1.1 Core Interfaces & Abstract Classes**
-
-#### **Interface: [`AiProviderInterface`](app/Contracts/AiProviderInterface.php:1)**
-The foundational contract defining 7 core methods:
-- `getName()` — Provider display name
-- `getSupportedModels()` — Array of model IDs
-- `generateContent(string $model, array $messages, array $options): AiResponse` — Main generation entry point
-- `getEmbedding(string $model, string $text): array` — Vector embedding generation
-- `listModels(): array` — Dynamic model discovery from provider API
-- `getCapabilities(string $model): ?AiModelCapabilities` — Model feature metadata
-- `isAvailable(): bool` — Liveness check
-- `getHealthStatus(): string` — 'healthy' | 'degraded' | 'unhealthy'
-
-#### **Abstract Class: [`BaseAiProvider`](app/Services/AiProviders/BaseAiProvider.php:13)**
-Implements common retry logic, HTTP handling, and caching. Abstract methods force concrete providers to define:
-- `getBaseUrl(): string` — API endpoint base
-- `getAuthHeaders(): array` — Authentication headers
-- `buildRequestPayload(string $model, array $messages, array $options): array` — Request transformation
-- `parseResponse(array $response, string $model): AiResponse` — Response parsing
-- `parseModelsResponse(array $response): array` — Model list parsing
-- `getGenerateEndpoint(string $model): string` — Endpoint path
-- `getEmbeddingEndpoint(string $model): string` — Embedding endpoint path
-- `buildEmbeddingPayload(string $model, string $text): array` — Embedding payload
-- `parseEmbeddingResponse(array $response): array` — Embedding vector extraction
-- `getDefaultModels(): array` — **Fully implemented** in all 15 concrete providers (no empty placeholders)
-- `isAvailable(): bool` — Provider-specific availability check
-- `getHealthStatus(): string` — Health status logic
-
-**Retry Logic** (lines 43-124): Exponential backoff with 3 default retries on HTTP 429, 500, 502, 503, 504 or transient error messages.
-
-### **1.2 Design Patterns Applied**
-
-| Pattern | Implementation | Location |
-|---------|---------------|----------|
-| **Strategy** | `AiProviderInterface` — interchangeable AI backends | All providers |
-| **Decorator** | `MultiKeyProviderDecorator` — wraps any provider for key rotation | `app/Services/AiProviders/MultiKeyProviderDecorator.php:16` |
-| **Circuit Breaker** | `CircuitBreaker` class — stateful failure tracking per provider:model | `app/Services/AiProviders/CircuitBreaker.php:8` |
-| **Factory** | `AiHubOrchestratorService::buildProvider()` — instantiates providers with proper key injection | `app/Services/AiHubOrchestratorService.php:216` |
-| **Facade** | `AiHubOrchestratorService` — unified entry point hiding provider complexity | `app/Services/AiHubOrchestratorService.php:22` |
-| **Observer** | `MessageObserver` — automatic timestamp updates | `app/Observers/MessageObserver.php` |
-| **Value Object** | `AiResponse`, `AiError`, `AiModelCapabilities` — immutable DTOs | `app/Models/` |
 
 ---
 
@@ -765,7 +706,7 @@ Implements common retry logic, HTTP handling, and caching. Abstract methods forc
 |---|--------------|-------|-----------|-----------------|---------------------------|
 | 1 | `google_gemini` | [`GoogleGeminiProvider`](app/Services/AiProviders/GoogleGeminiProvider.php:11) | ❌ No | ✅ Yes (via `toolConfig`) | ✅ Implemented (2 models) |
 | 2 | `openai` | [`OpenAiProvider`](app/Services/AiProviders/OpenAiProvider.php:11) | ❌ No | ✅ Yes (via `tools`) | ✅ Implemented (3 models) |
-| 3 | `anthropic` | [`AnthropicProvider`](app/Services/AiProviders/AnthropicProvider.php:10) | ❌ No | ❌ No (throws in `buildEmbeddingPayload`) | ✅ Implemented (3 models) |
+| 3 | `anthropic` | [`AnthropicProvider`](app/Services/AiProviders/AnthropicProvider.php:10) | ❌ No | ✅ Yes (via `tool_use` content blocks) | ✅ Implemented (3 models) |
 | 4 | `groq` | [`GroqProvider`](app/Services/AiProviders/GroqProvider.php:10) | ❌ No | ❌ Not explicitly handled | ✅ Implemented (3 models) |
 | 5 | `mistral` | [`MistralProvider`](app/Services/AiProviders/MistralProvider.php:10) | ❌ No | ❌ Not explicitly handled | ✅ Implemented (4 models) |
 | 6 | `openrouter` | [`OpenRouterProvider`](app/Services/AiProviders/OpenRouterProvider.php:10) | ❌ No | ❌ Not explicitly handled | ✅ Implemented (3 models) |
